@@ -27,7 +27,7 @@ if (useDb)
         DbType = DbType.Sqlite,
         IsAutoCloseConnection = true
     });
-    initDb.CodeFirst.InitTables<FAB_STATION, FAB_STATION_V>();
+    initDb.CodeFirst.InitTables<FAB_STATION, FAB_STATION_V, FAB_STATION_COMPOSITE>();
     Console.WriteLine("SQLite: " + dbFile);
 }
 
@@ -169,6 +169,72 @@ if (useDb)
 
     var versionedCount = versionDb.Queryable<FAB_STATION_V>().Where(x => x.STATION_ID == "ST-V").Count();
     Console.WriteLine("VERSION 删除后 DB 行数: " + versionedCount);
+}
+
+// 联合主键：FAB_ID + STATION_ID 同时是 SqlSugar 主键和缓存 key 分量。
+// 库按 [CacheKey(Order)] 顺序编码成可逆字符串，读/删时反解成两列条件。
+if (useDb)
+{
+    using var compositeDb = new SqlSugarScope(new ConnectionConfig
+    {
+        ConnectionString = dbConnection,
+        DbType = DbType.Sqlite,
+        IsAutoCloseConnection = true
+    });
+
+    compositeDb.Deleteable<FAB_STATION_COMPOSITE>()
+        .Where(x => x.FAB_ID == "FAB01" && x.STATION_ID == "ST01")
+        .ExecuteCommand();
+
+    var compositeKey = CacheKeyCodec.Build("FAB01", "ST01");
+    var composite = client.GetTable<FAB_STATION_COMPOSITE>();
+    composite.Set(new FAB_STATION_COMPOSITE
+    {
+        FAB_ID = "FAB01",
+        STATION_ID = "ST01",
+        STATION_NAME = "Composite-1"
+    });
+    await Task.Delay(2500);
+
+    var loadedComposite = composite.Get(compositeKey);
+    Console.WriteLine("联合主键 Get: key=" + compositeKey + " -> " +
+                      (loadedComposite == null
+                          ? "<null>"
+                          : loadedComposite.FAB_ID + " / " + loadedComposite.STATION_ID + " / " +
+                            loadedComposite.STATION_NAME));
+
+    var compositeRow = compositeDb.Queryable<FAB_STATION_COMPOSITE>()
+        .Where(x => x.FAB_ID == "FAB01" && x.STATION_ID == "ST01")
+        .First();
+    Console.WriteLine("联合主键 DB 行: " + (compositeRow == null
+        ? "<null>"
+        : compositeRow.FAB_ID + " / " + compositeRow.STATION_ID + " / " +
+          compositeRow.STATION_NAME + " / version=" + compositeRow.VERSION));
+
+    var firstCompositeVersion = compositeRow?.VERSION ?? 0;
+    composite.Set(new FAB_STATION_COMPOSITE
+    {
+        FAB_ID = "FAB01",
+        STATION_ID = "ST01",
+        STATION_NAME = "Composite-2"
+    });
+    await Task.Delay(2500);
+
+    var updatedCompositeRow = compositeDb.Queryable<FAB_STATION_COMPOSITE>()
+        .Where(x => x.FAB_ID == "FAB01" && x.STATION_ID == "ST01")
+        .First();
+    Console.WriteLine("联合主键 VERSION 更新: " + (updatedCompositeRow == null
+        ? "<null>"
+        : updatedCompositeRow.STATION_NAME +
+          ", version=" + updatedCompositeRow.VERSION +
+          ", 版本递增=" + (updatedCompositeRow.VERSION > firstCompositeVersion)));
+
+    composite.Remove(compositeKey);
+    await Task.Delay(2500);
+    var compositeCount = compositeDb.Queryable<FAB_STATION_COMPOSITE>()
+        .Where(x => x.FAB_ID == "FAB01" && x.STATION_ID == "ST01")
+        .Count();
+    Console.WriteLine("联合主键删除后 DB 行数: " + compositeCount);
 }
 
 Console.WriteLine("最终指标: L2WriteSuccess=" + client.Metrics.L2WriteSuccess +

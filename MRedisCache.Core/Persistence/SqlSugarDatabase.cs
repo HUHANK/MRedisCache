@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Reflection;
@@ -27,6 +28,59 @@ namespace MRedisCache.Persistence
             return Expression.Lambda<Func<T, bool>>(body, parameter);
         }
 
+        /// <summary>
+        /// 构造联合主键条件：x =&gt; x.Pk1 == v1 &amp;&amp; x.Pk2 == v2 &amp;&amp; ...
+        /// 单主键时退化为 BuildEquals。
+        /// </summary>
+        public static Expression<Func<T, bool>> BuildKeyEquals<T>(
+            IReadOnlyList<PropertyInfo> properties,
+            IReadOnlyList<object> values)
+        {
+            if (properties == null)
+            {
+                throw new ArgumentNullException(nameof(properties));
+            }
+
+            if (values == null)
+            {
+                throw new ArgumentNullException(nameof(values));
+            }
+
+            if (properties.Count == 0 || properties.Count != values.Count)
+            {
+                throw new ArgumentException("Primary key properties and values count mismatch.");
+            }
+
+            if (properties.Count == 1)
+            {
+                return BuildEquals<T>(properties[0], values[0]);
+            }
+
+            var parameter = Expression.Parameter(typeof(T), "x");
+            Expression? body = null;
+
+            for (var i = 0; i < properties.Count; i++)
+            {
+                var property = properties[i];
+                var value = values[i]
+                            ?? throw new InvalidOperationException(
+                                "Primary key value is null for " + typeof(T).FullName + "." + property.Name);
+
+                if (!property.PropertyType.IsInstanceOfType(value))
+                {
+                    value = Convert.ChangeType(value, property.PropertyType, CultureInfo.InvariantCulture)!;
+                }
+
+                var equal = Expression.Equal(
+                    Expression.Property(parameter, property),
+                    Expression.Constant(value, property.PropertyType));
+
+                body = body == null ? equal : Expression.AndAlso(body, equal);
+            }
+
+            return Expression.Lambda<Func<T, bool>>(body!, parameter);
+        }
+
         /// <summary>构造 x =&gt; x.VERSION &lt; value，用于乐观并发守卫。</summary>
         public static Expression<Func<T, bool>> BuildLessThan<T>(PropertyInfo property, long value)
         {
@@ -37,7 +91,7 @@ namespace MRedisCache.Persistence
             return Expression.Lambda<Func<T, bool>>(body, parameter);
         }
 
-        /// <summary>构造 x =&gt; ids.Contains(x.Pk)，用于批量删除。</summary>
+        /// <summary>构造 x =&gt; ids.Contains(x.Pk)，仅用于单主键批量删除。</summary>
         public static Expression<Func<T, bool>> BuildIn<T>(PropertyInfo property, IEnumerable<object> values)
         {
             var elementType = property.PropertyType;
@@ -96,6 +150,7 @@ namespace MRedisCache.Persistence
     /// <summary>
     /// L3 数据库访问层（SqlSugarScope，线程安全）。
     /// 对上层只暴露实体级读写；VERSION 条件、重复键兜底、批量/逐条降级都在这里封装。
+    /// 主键支持单列与联合主键：条件统一由 DbExpression.BuildKeyEquals 生成。
     /// </summary>
     internal sealed class SqlSugarDatabase : IDisposable
     {
@@ -136,8 +191,11 @@ namespace MRedisCache.Persistence
         /// <summary>L3 是否可用。</summary>
         public bool Enabled { get; }
 
-        /// <summary>按主键查询单行；未找到返回 null。</summary>
-        public async Task<T?> GetAsync<T>(object keyValue, PropertyInfo keyProperty, CancellationToken cancellationToken)
+        /// <summary>按联合主键查询单行；未找到返回 null。</summary>
+        public async Task<T?> GetAsync<T>(
+            IReadOnlyList<object> keyValues,
+            IReadOnlyList<PropertyInfo> keyProperties,
+            CancellationToken cancellationToken)
             where T : class, new()
         {
             if (_db == null)
@@ -146,18 +204,18 @@ namespace MRedisCache.Persistence
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            var where = DbExpression.BuildEquals<T>(keyProperty, keyValue);
+            var where = DbExpression.BuildKeyEquals<T>(keyProperties, keyValues);
             return await _db.Queryable<T>().Where(where).FirstAsync().ConfigureAwait(false);
         }
 
         /// <summary>
         /// 批量 upsert：
-        /// - 无 VERSION：Storageable 一次批量插入/更新；
+        /// - 无 VERSION：Storageable 一次批量插入/更新（SqlSugar 按实体上的多个 IsPrimaryKey 处理联合主键）；
         /// - 有 VERSION：逐条带版本条件（SqlSugar 无法把“每行不同版本”压成一条批量 SQL）。
         /// </summary>
         public async Task UpsertBatchAsync<T>(
             List<T> entities,
-            PropertyInfo keyProperty,
+            IReadOnlyList<PropertyInfo> keyProperties,
             PropertyInfo? versionProperty,
             CancellationToken cancellationToken)
             where T : class, new()
@@ -178,20 +236,20 @@ namespace MRedisCache.Persistence
             foreach (var entity in entities)
             {
                 var version = Convert.ToInt64(versionProperty.GetValue(entity));
-                await UpsertOneAsync(entity, keyProperty, versionProperty, version, cancellationToken)
+                await UpsertOneAsync(entity, keyProperties, versionProperty, version, cancellationToken)
                     .ConfigureAwait(false);
             }
         }
 
         /// <summary>
         /// 单条 upsert：
-        /// 有 VERSION 时先 <c>UPDATE ... WHERE PK=@pk AND VERSION &lt; @ver</c>；
+        /// 有 VERSION 时先 <c>UPDATE ... WHERE PK1=@p1 AND PK2=@p2 AND VERSION &lt; @ver</c>；
         /// 0 行再 INSERT；若 INSERT 撞唯一键，重试一次条件更新（说明并发插入已存在）。
         /// 无 VERSION 时直接 Storageable。
         /// </summary>
         public async Task UpsertOneAsync<T>(
             T entity,
-            PropertyInfo keyProperty,
+            IReadOnlyList<PropertyInfo> keyProperties,
             PropertyInfo? versionProperty,
             long version,
             CancellationToken cancellationToken)
@@ -211,13 +269,9 @@ namespace MRedisCache.Persistence
             }
 
             versionProperty.SetValue(entity, version);
-            var keyValue = keyProperty.GetValue(entity);
-            if (keyValue == null)
-            {
-                throw new InvalidOperationException("Primary key value is null for " + typeof(T).FullName + ".");
-            }
 
-            var keyWhere = DbExpression.BuildEquals<T>(keyProperty, keyValue);
+            var keyValues = GetEntityKeyValues(entity, keyProperties);
+            var keyWhere = DbExpression.BuildKeyEquals<T>(keyProperties, keyValues);
             var versionWhere = DbExpression.BuildLessThan<T>(versionProperty, version);
 
             var updated = await _db.Updateable(entity)
@@ -247,11 +301,13 @@ namespace MRedisCache.Persistence
         }
 
         /// <summary>
-        /// 批量删除：无 VERSION 用 IN 一次删除；有 VERSION 逐条带版本条件。
+        /// 批量删除：
+        /// - 单主键且无 VERSION：IN 一次删除；
+        /// - 联合主键或无 VERSION 不满足：逐条按联合条件删除（联合 IN 跨库兼容性差）。
         /// </summary>
         public async Task DeleteBatchAsync<T>(
-            List<(object KeyValue, long Version)> items,
-            PropertyInfo keyProperty,
+            List<(object[] KeyValues, long Version)> items,
+            IReadOnlyList<PropertyInfo> keyProperties,
             PropertyInfo? versionProperty,
             CancellationToken cancellationToken)
             where T : class, new()
@@ -263,27 +319,34 @@ namespace MRedisCache.Persistence
 
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (versionProperty == null)
+            if (versionProperty == null && keyProperties.Count == 1)
             {
-                var where = DbExpression.BuildIn<T>(keyProperty, items.Select(static x => x.KeyValue));
+                var where = DbExpression.BuildIn<T>(
+                    keyProperties[0],
+                    items.Select(static x => x.KeyValues[0]));
                 await _db.Deleteable<T>().Where(where).ExecuteCommandAsync().ConfigureAwait(false);
                 return;
             }
 
             foreach (var item in items)
             {
-                await DeleteOneAsync<T>(item.KeyValue, keyProperty, versionProperty, item.Version, cancellationToken)
+                await DeleteOneAsync<T>(
+                        item.KeyValues,
+                        keyProperties,
+                        versionProperty,
+                        item.Version,
+                        cancellationToken)
                     .ConfigureAwait(false);
             }
         }
 
         /// <summary>
-        /// 单条删除：有 VERSION 时 <c>DELETE ... WHERE PK=@pk AND VERSION &lt; @ver</c>，
-        /// 防止旧 tombstone 删掉更新版本的行；无 VERSION 按主键删除。
+        /// 单条删除：有 VERSION 时 <c>DELETE ... WHERE PK1=@p1 AND PK2=@p2 AND VERSION &lt; @ver</c>，
+        /// 防止旧 tombstone 删掉更新版本的行；无 VERSION 按联合主键删除。
         /// </summary>
         public async Task DeleteOneAsync<T>(
-            object keyValue,
-            PropertyInfo keyProperty,
+            object[] keyValues,
+            IReadOnlyList<PropertyInfo> keyProperties,
             PropertyInfo? versionProperty,
             long version,
             CancellationToken cancellationToken)
@@ -295,7 +358,7 @@ namespace MRedisCache.Persistence
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            var keyWhere = DbExpression.BuildEquals<T>(keyProperty, keyValue);
+            var keyWhere = DbExpression.BuildKeyEquals<T>(keyProperties, keyValues);
 
             if (versionProperty == null)
             {
@@ -322,6 +385,26 @@ namespace MRedisCache.Persistence
             {
                 _log.Warn("SqlSugar dispose failed.", ex);
             }
+        }
+
+        private static object[] GetEntityKeyValues<T>(T entity, IReadOnlyList<PropertyInfo> keyProperties)
+        {
+            var values = new object[keyProperties.Count];
+
+            for (var i = 0; i < values.Length; i++)
+            {
+                var value = keyProperties[i].GetValue(entity);
+                if (value == null)
+                {
+                    throw new InvalidOperationException(
+                        "Primary key value is null for " +
+                        typeof(T).FullName + "." + keyProperties[i].Name);
+                }
+
+                values[i] = value;
+            }
+
+            return values;
         }
 
         /// <summary>

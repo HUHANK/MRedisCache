@@ -378,9 +378,9 @@ namespace MRedisCache
             _client.Metrics.IncL3Read();
             try
             {
-                var keyValue = _meta.ConvertKey(id);
+                var keyValues = _meta.ParseKey(id);
                 var entity = await _client.Database
-                    .GetAsync<T>(keyValue, _meta.KeyProperty, CancellationToken.None)
+                    .GetAsync<T>(keyValues, _meta.KeyProperties, CancellationToken.None)
                     .ConfigureAwait(false);
 
                 if (entity == null)
@@ -786,11 +786,11 @@ namespace MRedisCache
                     {
                         try
                         {
-                            var keyValue = _meta.ConvertKey(item.Id);
+                            var keyValues = _meta.ParseKey(item.Id);
                             await database
                                 .DeleteOneAsync<T>(
-                                    keyValue,
-                                    _meta.KeyProperty,
+                                    keyValues,
+                                    _meta.KeyProperties,
                                     _meta.VersionProperty,
                                     item.Envelope.Version,
                                     cancellationToken)
@@ -809,13 +809,13 @@ namespace MRedisCache
                 else
                 {
                     var deleteItems = deletes
-                        .Select(i => (_meta.ConvertKey(i.Id), i.Envelope.Version))
+                        .Select(i => (_meta.ParseKey(i.Id), i.Envelope.Version))
                         .ToList();
 
                     try
                     {
                         await database
-                            .DeleteBatchAsync<T>(deleteItems, _meta.KeyProperty, null, cancellationToken)
+                            .DeleteBatchAsync<T>(deleteItems, _meta.KeyProperties, null, cancellationToken)
                             .ConfigureAwait(false);
                         _client.L3Breaker.ReportSuccess();
                         foreach (var item in deletes)
@@ -830,11 +830,11 @@ namespace MRedisCache
                         {
                             try
                             {
-                                var keyValue = _meta.ConvertKey(item.Id);
+                                var keyValues = _meta.ParseKey(item.Id);
                                 await database
                                     .DeleteOneAsync<T>(
-                                        keyValue,
-                                        _meta.KeyProperty,
+                                        keyValues,
+                                        _meta.KeyProperties,
                                         null,
                                         item.Envelope.Version,
                                         cancellationToken)
@@ -863,7 +863,7 @@ namespace MRedisCache
                             await database
                                 .UpsertOneAsync<T>(
                                     item.Entity!,
-                                    _meta.KeyProperty,
+                                    _meta.KeyProperties,
                                     _meta.VersionProperty,
                                     item.Envelope.Version,
                                     cancellationToken)
@@ -885,7 +885,7 @@ namespace MRedisCache
                     try
                     {
                         await database
-                            .UpsertBatchAsync<T>(entities, _meta.KeyProperty, null, cancellationToken)
+                            .UpsertBatchAsync<T>(entities, _meta.KeyProperties, null, cancellationToken)
                             .ConfigureAwait(false);
                         _client.L3Breaker.ReportSuccess();
                         foreach (var item in upserts)
@@ -903,7 +903,7 @@ namespace MRedisCache
                                 await database
                                     .UpsertOneAsync<T>(
                                         item.Entity!,
-                                        _meta.KeyProperty,
+                                        _meta.KeyProperties,
                                         null,
                                         item.Envelope.Version,
                                         cancellationToken)
