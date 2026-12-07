@@ -8,7 +8,16 @@ namespace MRedisCache.Internal
     /// </summary>
     internal sealed class CacheLog
     {
+        /// <summary>
+        /// 用户日志回调；null 表示不输出。所有调用都包在 try/catch 中，
+        /// 日志组件自身异常不会影响缓存读写。
+        /// </summary>
         private readonly Action<CacheLogLevel, string, Exception?>? _sink;
+
+        /// <summary>
+        /// 用户告警回调；null 表示不告警。触发时会先写 Error 日志，
+        /// 再调用该回调，回调异常同样被吞掉。
+        /// </summary>
         private readonly Action<string>? _alarm;
 
         public CacheLog(MRedisCacheOptions options)

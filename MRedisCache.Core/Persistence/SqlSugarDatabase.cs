@@ -154,7 +154,13 @@ namespace MRedisCache.Persistence
     /// </summary>
     internal sealed class SqlSugarDatabase : IDisposable
     {
+        /// <summary>
+        /// SqlSugarScope 线程安全实例，整个客户端共享；Database.Enabled=false
+        /// 或初始化失败时为 null。所有读写都通过它执行。
+        /// </summary>
         private readonly SqlSugarScope? _db;
+
+        /// <summary>日志门面：仅用于记录初始化失败与 Dispose 异常。</summary>
         private readonly CacheLog _log;
 
         /// <summary>按配置创建 SqlSugarScope；初始化失败则 L3 对本进程禁用并记日志。</summary>
@@ -387,6 +393,7 @@ namespace MRedisCache.Persistence
             }
         }
 
+        /// <summary>按 keyProperties 顺序读取实体主键值；任一主键为 null 直接抛异常（主键不允许为空）。</summary>
         private static object[] GetEntityKeyValues<T>(T entity, IReadOnlyList<PropertyInfo> keyProperties)
         {
             var values = new object[keyProperties.Count];

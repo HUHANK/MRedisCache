@@ -12,16 +12,46 @@ namespace MRedisCache.Persistence
     /// </summary>
     internal sealed class FlushWorker : IDisposable
     {
-        /// <summary>取当前已注册实体表的快照回调。</summary>
+        /// <summary>取当前已注册实体表的快照回调；每轮重新获取，支持运行期新增实体。</summary>
         private readonly Func<IEnumerable<ICacheTable>> _tables;
 
+        /// <summary>
+        /// Leader 选举器。每轮读取 IsLeader：false 时整轮跳过落库，
+        /// 确保任意时刻只有一个实例执行 L2→L3。
+        /// </summary>
         private readonly LeaderElector _leader;
+
+        /// <summary>
+        /// L3 熔断器。AllowRequest=false（Open 窗口内）时整轮跳过，
+        /// 保留 dirty 队列，避免 DB 故障时反复重试打满线程。
+        /// </summary>
         private readonly L3CircuitBreaker _breaker;
+
+        /// <summary>
+        /// 落库轮询间隔（毫秒）。越小 DB 时效越好，但空转/DB 压力越高；
+        /// 默认 200ms，配合 BatchSize 满足 &lt;3s 目标。
+        /// </summary>
         private readonly int _intervalMs;
+
+        /// <summary>日志门面：记录 Leader 切换、单实体落库异常、循环异常。</summary>
         private readonly CacheLog _log;
+
+        /// <summary>
+        /// 落库循环取消源。StopAsync 时 Cancel，使 Task.Delay 与 Redis/DB 等待
+        /// 尽快返回；Dispose 时再释放。
+        /// </summary>
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
 
+        /// <summary>
+        /// 落库后台任务。Start 时创建；非 null 表示已启动，用于实现幂等 Start；
+        /// StopAsync 时等待该任务退出，给当前批留 graceMs 完成时间。
+        /// </summary>
         private Task? _loop;
+
+        /// <summary>
+        /// Dispose 幂等标记：0=未释放，1=已释放。
+        /// 用 Interlocked.Exchange 保证重复/并发 Dispose 只执行一次清理。
+        /// </summary>
         private int _disposed;
 
         public FlushWorker(

@@ -15,24 +15,39 @@ using StackExchange.Redis;
 namespace MRedisCache
 {
     /// <summary>
-    /// 单实体三级缓存。<typeparamref name="T"/> 必须实现 ICacheEntity，并建议用
-    /// [SugarTable]/[SugarColumn(IsPrimaryKey=true)] 标注 DB 映射。
+    /// 单实体三级缓存。<typeparamref name="T"/> 必须实现 ICacheEntity，并用
+    /// [SugarTable] / [SugarColumn(IsPrimaryKey=true)] 标注 DB 映射。
+    /// 联合主键：多个主键属性分别标 [CacheKey(Order=...)] 与 IsPrimaryKey，
+    /// 库用 CacheKeyCodec 生成可逆 Redis key，并在 DB 路径反解为多列条件。
     /// </summary>
     public sealed class CacheTable<T> : ICacheStore<T>, ICacheTable, IDisposable
         where T : class, ICacheEntity, new()
     {
+        /// <summary>客户端入口：提供 Redis/DB/写泵/指标/配置等共享服务。</summary>
         private readonly MRedisCacheClient _client;
+
+        /// <summary>
+        /// 实体元数据：表名、主键属性集合、可选 VERSION、编译后的取值/序列化委托。
+        /// 单主键或联合主键的统一访问入口。
+        /// </summary>
         private readonly EntityMeta<T> _meta;
+
+        /// <summary>进程内 L1：版本 CAS、Pending、TTL/LRU，按实体隔离。</summary>
         private readonly L1Cache<T> _l1;
 
         /// <summary>实体级 hash tag（含 {}）；数据/脏/死信/channel 共用，保证 Cluster 同 slot。</summary>
         private readonly string _tag;
 
-        /// <summary>{tag}:data: 前缀，拼接主键得到数据 HASH key。</summary>
+        /// <summary>{tag}:data: 前缀，拼接主键（或联合主键编码）得到数据 HASH key。</summary>
         private readonly string _dataPrefix;
 
+        /// <summary>脏 key ZSET：member=主键/联合 key，score=入脏或下次处理时间(ms)。</summary>
         private readonly RedisKey _dirtyKey;
+
+        /// <summary>死信 ZSET：member=主键/联合 key@版本，人工排查/重放。</summary>
         private readonly RedisKey _deadKey;
+
+        /// <summary>实体级 sharded pub/sub channel，与数据 key 同 slot。</summary>
         private readonly string _channel;
 
         /// <summary>single-flight：同 key 并发 miss 只触发一次 L2/L3 回源。</summary>
@@ -50,10 +65,25 @@ namespace MRedisCache
         private readonly ConcurrentDictionary<string, RetryState> _retryStates =
             new ConcurrentDictionary<string, RetryState>();
 
+        /// <summary>回拉循环取消源；实体表 Dispose 时 Cancel，停止后台 HGETALL。</summary>
         private readonly CancellationTokenSource _refreshCts = new CancellationTokenSource();
+
+        /// <summary>
+        /// pub/sub 回调委托。保存引用用于 Dispose 时精确取消订阅；
+        /// Redis 未启用时为 null。
+        /// </summary>
         private readonly Action<RedisChannel, RedisValue>? _pubSubHandler;
 
+        /// <summary>
+        /// 回拉后台任务。Redis 启用时创建；负责批量 HGETALL 并应用 L1。
+        /// 不等待其完成即可 Dispose（进程关闭时由取消源收敛）。
+        /// </summary>
         private Task? _refreshLoop;
+
+        /// <summary>
+        /// Dispose 幂等标记：0=未释放，1=已释放。
+        /// 用 Interlocked.Exchange 保证取消订阅/停止回拉只执行一次。
+        /// </summary>
         private int _disposed;
 
         /// <summary>
@@ -1157,7 +1187,10 @@ namespace MRedisCache
         /// </summary>
         private sealed class RetryState
         {
+            /// <summary>连续失败次数；score 变化（新写）时重置为 0。</summary>
             public int Attempts;
+
+            /// <summary>上次处理时的 dirty score；用于识别处理期间是否又发生了新写。</summary>
             public double LastScore;
         }
 
@@ -1172,14 +1205,19 @@ namespace MRedisCache
                 Entity = entity;
             }
 
+            /// <summary>实体主键/联合 key（dirty ZSET member）。</summary>
             public string Id { get; }
 
+            /// <summary>处理时读取到的 dirty score；ZREM 时用于校验是否被新写改动。</summary>
             public double Score { get; }
 
+            /// <summary>从 L2 HGETALL 读到的最新信封（版本 + 删除标记 + payload）。</summary>
             public CacheEnvelope Envelope { get; }
 
+            /// <summary>反序列化后的实体；tombstone 为 null。</summary>
             public T? Entity { get; }
 
+            /// <summary>是否为删除 tombstone。</summary>
             public bool IsDelete => Envelope.Delete;
         }
     }

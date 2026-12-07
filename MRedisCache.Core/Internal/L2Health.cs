@@ -11,11 +11,22 @@ namespace MRedisCache.Internal
     /// </summary>
     internal sealed class L2Health
     {
+        /// <summary>连续失败达到该次数后进入降级。</summary>
         private readonly int _failThreshold;
+
+        /// <summary>降级持续时间（Ticks），构造时由毫秒换算，运行期不变。</summary>
         private readonly long _degradeDurationTicks;
+
+        /// <summary>可选指标对象；非空时同步 L2Degraded Gauge。</summary>
         private readonly CacheMetrics? _metrics;
+
+        /// <summary>连续失败计数，Interlocked 更新；成功时清零。</summary>
         private int _failures;
+
+        /// <summary>降级标记：0=Normal，1=Degraded；volatile 保证读路径立即可见。</summary>
         private int _degraded;
+
+        /// <summary>降级截止时间（UTC Ticks）；到期后读取 IsDegraded 会复位状态。</summary>
         private long _degradedUntilTicks;
 
         /// <summary>创建健康状态机；metrics 非空时同步公开指标。</summary>

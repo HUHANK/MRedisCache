@@ -44,6 +44,7 @@ namespace MRedisCache.Internal
     /// </summary>
     internal static class CacheMessageCodec
     {
+        /// <summary>固定头长度：op(1) + version(8 小端) + keyLen(4 小端) = 13 字节。</summary>
         private const int HeaderSize = 1 + 8 + 4;
 
         /// <summary>编码一条 pub/sub 消息。</summary>

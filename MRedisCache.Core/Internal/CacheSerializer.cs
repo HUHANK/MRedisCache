@@ -11,6 +11,10 @@ namespace MRedisCache.Internal
     /// </summary>
     internal static class CacheSerializer
     {
+        /// <summary>
+        /// 全局复用的序列化配置：Contractless 兼容带/不带 MessagePack 特性的实体，
+        /// UntrustedData 限制深度与大小。MessagePackSerializerOptions 线程安全，构造后不再修改。
+        /// </summary>
         private static readonly MessagePackSerializerOptions Options =
             MessagePackSerializerOptions.Standard
                 .WithResolver(ContractlessStandardResolver.Instance)

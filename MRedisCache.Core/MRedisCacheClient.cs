@@ -39,6 +39,10 @@ namespace MRedisCache
         /// <summary>1=正在关闭；Set 返回 ShuttingDown，GetTable 抛 ObjectDisposedException。</summary>
         private int _shuttingDown;
 
+        /// <summary>
+        /// Dispose 幂等标记：0=未释放，1=已释放。
+        /// 用 Interlocked.Exchange 保证重复/并发 Dispose 只执行一次完整关闭流程。
+        /// </summary>
         private int _disposed;
 
         /// <summary>
@@ -109,24 +113,37 @@ namespace MRedisCache
         /// <summary>运行指标快照（实时读取，无需重置）。</summary>
         public CacheMetrics Metrics { get; }
 
+        /// <summary>创建时校验过的配置快照；客户端生命周期内按只读使用。</summary>
         internal MRedisCacheOptions Options { get; }
 
+        /// <summary>日志/告警门面，所有组件共用。</summary>
         internal CacheLog Log { get; }
 
+        /// <summary>Redis key 命名空间（前缀 + CacheName），所有实体表共用。</summary>
         internal KeySpace KeySpace { get; }
 
+        /// <summary>Redis 访问入口；RedisConnectionString 为空或初始化失败时 Enabled=false。</summary>
         internal RedisHub Redis { get; }
 
+        /// <summary>L2 健康状态：连续失败降级、恢复；读写路径共享。</summary>
         internal L2Health L2Health { get; }
 
+        /// <summary>L3 熔断器：读路径与落库路径共享，Open 时快速失败/暂停落库。</summary>
         internal L3CircuitBreaker L3Breaker { get; }
 
+        /// <summary>SqlSugar 数据访问层；Database.Enabled=false 时 Enabled=false。</summary>
         internal SqlSugarDatabase Database { get; }
 
+        /// <summary>
+        /// L1→L2 写泵；仅 Redis 启用时创建并启动，否则为 null。
+        /// 业务 Set 默认只入队到此，不等 L2 结果。
+        /// </summary>
         internal L2WritePump? WritePump { get; }
 
+        /// <summary>雪花版本生成器；同一进程内单调递增，workerId 启动时确定。</summary>
         internal SnowflakeVersionGenerator VersionGenerator { get; }
 
+        /// <summary>是否正在关闭；Set/Remove/GetTable 会快速拒绝。</summary>
         internal bool IsShuttingDown => Volatile.Read(ref _shuttingDown) == 1;
 
         /// <summary>用配置委托创建客户端；内部会完成参数校验、连接、写泵与 Leader 装配。</summary>

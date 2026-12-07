@@ -11,10 +11,19 @@ namespace MRedisCache.Internal
     /// </summary>
     internal sealed class L3CircuitBreaker
     {
+        /// <summary>连续瞬时失败达到该次数后打开熔断。</summary>
         private readonly int _failThreshold;
+
+        /// <summary>熔断打开持续时间（Ticks），构造时由毫秒换算，运行期不变。</summary>
         private readonly long _openDurationTicks;
+
+        /// <summary>连续瞬时失败计数，Interlocked 更新；成功时清零。</summary>
         private int _failures;
+
+        /// <summary>打开标记：0=Closed，1=Open；volatile 保证读/落库路径立即可见。</summary>
         private int _open;
+
+        /// <summary>打开截止时间（UTC Ticks）；到期后允许半开探测。</summary>
         private long _openUntilTicks;
 
         /// <summary>创建熔断器；连续失败达到 failThreshold 后打开 openDurationMs。</summary>

@@ -7,26 +7,46 @@ namespace MRedisCache
     /// </summary>
     public sealed class CacheMetrics
     {
+        // 所有 long 计数都通过 Interlocked.Read/Increment/Add 访问：
+        // - 保证 32 位平台上的 64 位读写原子性；
+        // - 提供跨线程可见性，无需锁。
+        // 两个 int 是 0/1 Gauge，用 Volatile.Read/Write。
+
+        // L1 读
         private long _l1Hits;
         private long _l1Misses;
+
+        // L2 读
         private long _l2Hits;
         private long _l2Misses;
+
+        // L2 写泵
         private long _l2WriteAttempts;
         private long _l2WriteSuccess;
         private long _l2WriteRejected;
         private long _l2WriteFailed;
+
+        // L3 读
         private long _l3Reads;
         private long _l3Hits;
         private long _l3Misses;
         private long _l3Failures;
+
+        // L2→L3 落库
         private long _flushSuccess;
         private long _flushFailure;
         private long _deadLetters;
+
+        // pub/sub 回拉
         private long _refreshEnqueued;
         private long _refreshDropped;
         private long _pubSubMessages;
+
+        // Leader 选举
         private long _leaderAcquired;
         private long _leaderLost;
+
+        // Gauge
         private long _pendingKeys;
         private int _l2Degraded;
         private int _isLeader;

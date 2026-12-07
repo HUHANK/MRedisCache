@@ -55,10 +55,19 @@ namespace MRedisCache.Internal
     /// </summary>
     internal sealed class L2WritePump : IDisposable
     {
+        /// <summary>Redis 访问入口：执行 Lua、读取连接/健康状态。</summary>
         private readonly RedisHub _hub;
+
+        /// <summary>写泵配置快照（Mode、批量、超时、退避、pending 上限）。</summary>
         private readonly L2WriteOptions _options;
+
+        /// <summary>日志门面：记录批量失败、回退、关闭未刷完等事件。</summary>
         private readonly CacheLog _log;
+
+        /// <summary>指标：写尝试/成功/被拒/失败、pending 水位。</summary>
         private readonly CacheMetrics _metrics;
+
+        /// <summary>L2 健康状态：写成功/失败上报，驱动读路径降级。</summary>
         private readonly L2Health _health;
 
         /// <summary>
@@ -71,13 +80,40 @@ namespace MRedisCache.Internal
         /// <summary>二值信号：已有待处理信号时重复 Release 会抛 SemaphoreFullException，直接忽略。</summary>
         private readonly SemaphoreSlim _signal = new SemaphoreSlim(0, 1);
 
+        /// <summary>写泵循环取消源；StopAsync/Dispose 时 Cancel，使等待与重试延迟尽快退出。</summary>
         private readonly CancellationTokenSource _cts = new CancellationTokenSource();
+
+        /// <summary>退避抖动随机数；Random 非线程安全，使用处加锁。</summary>
         private readonly Random _jitter = new Random(Environment.TickCount);
 
+        /// <summary>
+        /// 写泵后台任务。Start 时创建；非 null 表示已启动，用于幂等 Start；
+        /// StopAsync 时等待它退出，确保 drain 完成后再释放信号量。
+        /// </summary>
         private Task? _loop;
+
+        /// <summary>
+        /// 是否接收入队。StopAsync 时置 false：新写返回 ShuttingDown，
+        /// 已在 pending 中的 key 仍会继续 drain。
+        /// </summary>
         private volatile bool _accepting = true;
+
+        /// <summary>
+        /// 停止请求标记。置 true 后循环不再无限等待信号，
+        /// 在 pending 清空后退出；Redis 不可用时由 StopAsync 的取消兜底。
+        /// </summary>
         private volatile bool _stopRequested;
+
+        /// <summary>
+        /// 连续失败次数，用于指数退避（base * 2^n，封顶 Max）。
+        /// 任一批次完全成功后清零；部分失败时保持递增。
+        /// </summary>
         private int _consecutiveFailures;
+
+        /// <summary>
+        /// Dispose 幂等标记：0=未释放，1=已释放。
+        /// 用 Interlocked.Exchange 保证信号量/CTS 只释放一次。
+        /// </summary>
         private int _disposed;
 
         public L2WritePump(

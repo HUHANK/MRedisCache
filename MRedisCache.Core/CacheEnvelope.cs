@@ -7,6 +7,7 @@ namespace MRedisCache
     /// </summary>
     public sealed class CacheEnvelope
     {
+        /// <summary>空载荷共享实例，避免每次 tombstone 重复分配数组。</summary>
         private static readonly byte[] EmptyPayload = Array.Empty<byte>();
 
         /// <summary>创建缓存信封。</summary>

@@ -4,12 +4,12 @@ using System.Threading.Tasks;
 
 namespace MRedisCache.Internal
 {
+    /// <summary>
+    /// netstandard2.1 没有 Task.WaitAsync，这里用 WhenAny 实现带超时的等待。
+    /// 超时后原任务仍会继续执行，本类只负责观察其异常，避免 UnobservedTaskException。
+    /// </summary>
     internal static class AsyncCompat
     {
-        /// <summary>
-        /// netstandard2.1 没有 Task.WaitAsync，这里用 WhenAny 实现带超时的等待。
-        /// 注意：超时后原任务仍会继续执行，这里只负责观察异常，避免 UnobservedTaskException。
-        /// </summary>
         /// <summary>等待带返回值的 Task，超时抛 TimeoutException；原任务继续执行并观察其异常。</summary>
         public static async Task<T> WaitAsync<T>(Task<T> task, int timeoutMs, CancellationToken cancellationToken)
         {
@@ -62,6 +62,10 @@ namespace MRedisCache.Internal
             await task.ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// 观察超时后原任务的异常，避免 TaskScheduler.UnobservedTaskException。
+        /// 仅在被判定超时/取消时调用；正常完成的任务由 await 传播异常。
+        /// </summary>
         private static void ObserveFault(Task task)
         {
             task.ContinueWith(

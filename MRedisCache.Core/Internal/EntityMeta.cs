@@ -105,11 +105,31 @@ namespace MRedisCache.Internal
         }
     }
 
+    /// <summary>
+    /// 单个实体类型的元数据实例。构造后不可变，可被多线程并发使用；
+    /// 反射与表达式编译只在首次 Get&lt;T&gt;() 时执行一次。
+    /// </summary>
     internal sealed class EntityMeta<T> : EntityMeta where T : class, ICacheEntity
     {
+        /// <summary>
+        /// 编译后的 VERSION 读取委托；实体无 VERSION 属性时为 null。
+        /// 构造后不变，线程安全；避免每次读写版本都走 PropertyInfo 反射。
+        /// </summary>
         private readonly Func<T, long>? _versionGetter;
+
+        /// <summary>编译后的 VERSION 写入委托；实体无 VERSION 属性时为 null。</summary>
         private readonly Action<T, long>? _versionSetter;
+
+        /// <summary>
+        /// 按 KeyProperties 顺序编译的主键取值委托（装箱为 object）。
+        /// 用于 Set 时生成联合 key、落库时取主键值；数组构造后不再修改。
+        /// </summary>
         private readonly Func<T, object>[] _keyGetters;
+
+        /// <summary>
+        /// 按 KeyProperties 顺序编译的主键分量解析委托（string → 属性类型）。
+        /// 用于 Get/Remove 的 key 反解；数组构造后不再修改。
+        /// </summary>
         private readonly Func<string, object>[] _keyParsers;
 
         private EntityMeta()

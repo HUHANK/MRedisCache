@@ -61,14 +61,29 @@ namespace MRedisCache.Internal
     /// </summary>
     internal sealed class L1Cache<T> where T : class
     {
+        /// <summary>
+        /// 本地条目表：key=实体主键/联合 key，value=不可变 L1Entry。
+        /// 读无锁；写用 TryUpdate/TryAdd 的引用 CAS，替换时整体换 Entry。
+        /// </summary>
         private readonly ConcurrentDictionary<string, L1Entry<T>> _entries =
             new ConcurrentDictionary<string, L1Entry<T>>();
 
+        /// <summary>最大条目数；仅用于后台淘汰阈值，不影响写入。</summary>
         private readonly int _maxEntries;
+
+        /// <summary>绝对 TTL（Ticks）；写入/远端应用时计算过期时间，读不续期。</summary>
         private readonly long _ttlTicks;
+
+        /// <summary>超容量时淘汰到的目标百分比（例如 80 表示降到 80%）。</summary>
         private readonly int _evictToPercent;
+
+        /// <summary>
+        /// 淘汰扫描互斥标记：0=空闲，1=正在扫描。
+        /// 用 Interlocked.CompareExchange 防止多个后台线程同时排序/删除。
+        /// </summary>
         private int _evicting;
 
+        /// <summary>创建 L1；参数来自 MRedisCacheOptions.L1，构造后不再变化。</summary>
         public L1Cache(L1Options options)
         {
             _maxEntries = options.MaxEntries;

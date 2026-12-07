@@ -5,9 +5,16 @@ using StackExchange.Redis;
 
 namespace MRedisCache.Redis
 {
+    /// <summary>
+    /// Redis 访问封装：连接/订阅器、Lua 执行、脏队列/死信、Leader 锁、sharded pub/sub。
+    /// 连接失败不阻止进程启动；连接事件与操作结果会更新 L2 健康状态。
+    /// </summary>
     internal sealed class RedisHub : IDisposable
     {
+        /// <summary>日志门面：记录连接失败/恢复、订阅失败、释放异常。</summary>
         private readonly CacheLog _log;
+
+        /// <summary>L2 健康状态：连接事件与操作失败/成功都上报到这里。</summary>
         private readonly L2Health _health;
 
         /// <summary>StackExchange.Redis 多路复用连接；Redis 未配置/初始化失败时为 null。</summary>
